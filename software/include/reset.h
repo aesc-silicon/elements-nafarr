@@ -14,6 +14,7 @@ struct reset_regs {
 	unsigned int enable;       /* 0x00C — enabled domain bitmask (1=enabled) */
 	unsigned int trigger;      /* 0x010 — trigger bitmask; write 1 to assert reset */
 	unsigned int acknowledge;  /* 0x014 — write any value to deassert pending resets */
+	unsigned int status;       /* 0x018 — domains requested or in reset (since 1.1.0) */
 };
 
 struct reset_driver {
@@ -27,5 +28,7 @@ unsigned int reset_enable_get(struct reset_driver *driver);
 void reset_enable_set(struct reset_driver *driver, unsigned int mask);
 void reset_trigger(struct reset_driver *driver, unsigned int mask);
 void reset_acknowledge(struct reset_driver *driver);
+unsigned int reset_status(struct reset_driver *driver);
+void reset_wait(struct reset_driver *driver, unsigned int mask);
 
 #endif

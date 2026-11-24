@@ -18,6 +18,7 @@ Features
 * Hardware-triggered reset via external signal per domain
 * Per-domain enable mask to suppress unwanted triggers
 * Software acknowledge to clear pending software triggers
+* Status register reporting requested and active resets per domain
 * Two implementations: ASIC (``DummyResetController``) and FPGA (``GeneratorResetController``)
 
 Implementations
@@ -83,7 +84,7 @@ By default, all buses are defined with 12 bit address and 32 bit data width.
      - Default
    * - domains
      - List[ResetParameter]
-     - List of reset domains. Must contain at least one entry.
+     - List of reset domains. Must contain between 1 and 32 entries.
      -
 
 Register Mapping
@@ -91,7 +92,7 @@ Register Mapping
 
 .. |ip-identification-id-value| replace:: 0xB
 .. |ip-identification-major-version| replace:: 0x1
-.. |ip-identification-minor-version| replace:: 0x0
+.. |ip-identification-minor-version| replace:: 0x1
 .. |ip-identification-patch-version| replace:: 0x0
 
 .. include:: ../ipidentification.rsti
@@ -132,5 +133,14 @@ Register Mapping
      - acknowledge
      - -
      - W
-     - Write-only. Any write to this address clears all pending software trigger bits
-       in the ``trigger`` register.
+     - Write-only. Any write to this address requests a reset of the domains set in
+       the ``trigger`` register and clears it.
+   * - 0x018
+     - N - 0
+     - status
+     - 0
+     - Rx
+     - Per-domain reset status. Bit *n* is ``1`` while domain *n* is held in reset, and
+       from an ``acknowledge`` that requests domain *n* until the domain entered reset.
+       A cleared bit after a software request means the domain left reset again.
+       Added in version 1.1.0.

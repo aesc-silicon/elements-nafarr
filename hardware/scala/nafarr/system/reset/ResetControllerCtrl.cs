@@ -9,7 +9,8 @@
 // Acknowledging the system domain (systemDomain, default 0) requests a reset of the whole
 // machine: CPU and all peripherals are reset and the machine's `reset` macro runs, so the
 // .resc must reload the firmware there. Other domains (debug, flash) are only logged.
-// The per-domain reset delay and the hardware triggers gated by enable are not modeled.
+// The per-domain reset delay and the hardware triggers gated by enable are not modeled, so
+// requested domains leave reset immediately and status always reads 0.
 //
 // Register map (offsets from base; Regs base = IpIdentification.length = 8):
 //   0x00 header      (RO)  IpIdentification
@@ -18,6 +19,7 @@
 //   0x0C enable      (RW)  enables hardware triggers per domain, all set after reset
 //   0x10 trigger     (RW)  requested domains
 //   0x14 acknowledge (WO)  resets the requested domains and clears trigger
+//   0x18 status      (RO)  domains requested or in reset
 //
 using Antmicro.Renode.Core;
 using Antmicro.Renode.Logging;
@@ -47,11 +49,12 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             switch(offset)
             {
                 case HeaderOffset:  return (uint)(((Api & 0xFF) << 24) | ((Length & 0xFF) << 16) | (Id & 0xFFFF));
-                case VersionOffset: return 0x01000000; // 1.0.0
+                case VersionOffset: return 0x01010000; // 1.1.0
                 case DomainsOffset: return (uint)(numberOfDomains & 0xFF);
                 case EnableOffset:  return enable;
                 case TriggerOffset: return trigger;
                 case AcknowledgeOffset: return 0;
+                case StatusOffset:  return 0;
                 default:
                     this.Log(LogLevel.Warning, "Unhandled read at offset 0x{0:X}", offset);
                     return 0;
@@ -68,6 +71,7 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
                 case HeaderOffset:
                 case VersionOffset:
                 case DomainsOffset:
+                case StatusOffset:
                     this.Log(LogLevel.Warning, "Write to read-only register at offset 0x{0:X}", offset);
                     return;
                 default:
@@ -116,5 +120,6 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         private const long EnableOffset = 0x0C;
         private const long TriggerOffset = 0x10;
         private const long AcknowledgeOffset = 0x14;
+        private const long StatusOffset = 0x18;
     }
 }

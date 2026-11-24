@@ -3,23 +3,32 @@
 // SPDX-License-Identifier: CERN-OHL-W-2.0
 //
 // Renode functional model of the Nafarr general-purpose timer (nafarr.system.timer.TimerCtrl),
-// for ElemRV-N's single-timer / single-channel / 16-bit / 8-bit-prescaler configuration
-// (TimerCtrl.Parameter.small()). Register-accurate; the counter advances in virtual time and
-// raises IRQ on compare/overflow so timer-driven firmware runs. It is NOT a co-simulated RTL model
-// (the kernel tick uses the machine timer); it exists so the general-purpose timer can stay
-// functional and out of the co-simulation for speed. Wire IRQ to its PLIC source, e.g. `-> plic@2`.
+// for the single-timer / single-channel / 16-bit / 8-bit-prescaler configuration
+// (TimerCtrl.Parameter.small()) used by ElemRV-N and ElemRV-H. Register-accurate; the counter
+// advances in virtual time and raises IRQ on compare/overflow so timer-driven firmware runs. It
+// is NOT a co-simulated RTL model; it exists so the general-purpose timer can stay functional
+// and out of the co-simulation for speed. Wire IRQ to its PLIC source, e.g. `-> plic@1`.
+//
+// Counter behaviour (per prescaler tick while enabled, as in the RTL):
+//   - the counter counts 0..bound and then restarts at 0; bound = 0xFFFF in free-run mode and
+//     reload in periodic/one-shot mode. A counter above reload counts up to 0xFFFF and wraps
+//     to 0 without an overflow event.
+//   - leaving the bound raises overflow (pending bit 0); one-shot mode clears the control
+//     register.
+//   - leaving the compare value raises compare match (pending bit 1).
+//   Pending bits latch independent of irqMask; IRQ = |(pending & mask).
 //
 // Register map (offsets from base; regOffset = IpIdentification.length = 8):
 //   0x00 header    (RO)  IpIdentification (api<<24 | length<<16 | id=23) = 0x00080017
 //   0x04 version   (RO)  1.0.0
 //   0x08 info      (RO)  prescalerWidth<<24 | width<<16 | channelCount<<8 | count = 0x08100101
-//   0x0C irqPending(W1C)  [0]=overflow [1]=compare-match; write-1-to-clear
+//   0x0C irqPending(W1C) [0]=overflow [1]=compare-match; write-1-to-clear
 //   0x10 irqMask   (RW)  output-IRQ enable per source
 //   0x14 control   (RW)  [0]=enable [2:1]=mode (00=free-run 01=periodic 10=one-shot)
 //   0x18 prescaler (RW)  clock divider (tick every prescaler+1)
-//   0x1C counter   (RW)  read live value; write preloads while stopped
-//   0x20 reload    (RW)  reload value (periodic)
-//   0x24 compare   (RW)  channel-0 compare value (period in periodic/one-shot)
+//   0x1C counter   (RW)  read live value; write preloads unless a tick updates the counter
+//   0x20 reload    (RW)  upper bound in periodic/one-shot mode
+//   0x24 compare   (RW)  channel-0 compare value (reset 0xFFFF)
 //
 using Antmicro.Renode.Core;
 using Antmicro.Renode.Logging;
@@ -34,8 +43,10 @@ namespace Antmicro.Renode.Peripherals.Timers
         public TimerCtrl(IMachine machine, long frequency = 30000000)
         {
             IRQ = new GPIO();
+            // The LimitTimer measures the ticks until the next event; baseValue holds the
+            // counter value at the time it was last restarted.
             timer = new LimitTimer(machine.ClockSource, (ulong)frequency, this, "timer",
-                                   limit: CounterMax, direction: Direction.Ascending,
+                                   limit: 1, direction: Direction.Ascending,
                                    enabled: false, workMode: WorkMode.Periodic,
                                    eventEnabled: true, autoUpdate: true);
             timer.LimitReached += OnLimitReached;
@@ -44,15 +55,16 @@ namespace Antmicro.Renode.Peripherals.Timers
 
         public void Reset()
         {
+            timer.Enabled = false;
             control = 0;
             prescaler = 0;
             reload = 0;
-            compare = 0;
+            compare = CounterMax;
             pending = 0;
             mask = 0;
-            timer.Enabled = false;
+            baseValue = 0;
             timer.Value = 0;
-            UpdateTimer();
+            timer.Divider = 1;
             IRQ.Set(false);
         }
 
@@ -67,7 +79,7 @@ namespace Antmicro.Renode.Peripherals.Timers
                 case IrqMaskOffset:    return mask;
                 case ControlOffset:    return control;
                 case PrescalerOffset:  return prescaler;
-                case CounterOffset:    return (uint)(timer.Value & CounterMask);
+                case CounterOffset:    return CurrentValue();
                 case ReloadOffset:     return reload;
                 case CompareOffset:    return compare;
                 default:
@@ -81,33 +93,42 @@ namespace Antmicro.Renode.Peripherals.Timers
             switch(offset)
             {
                 case IrqPendingOffset:  // write-1-to-clear
-                    pending &= ~(value & 0x3u);
+                    pending &= ~(value & IrqSources);
                     UpdateIrq();
                     return;
                 case IrqMaskOffset:
-                    mask = value & 0x3u;
+                    mask = value & IrqSources;
                     UpdateIrq();
                     return;
                 case ControlOffset:
+                    Resync();
                     control = value & 0x7u;
-                    UpdateTimer();
+                    Schedule();
                     return;
                 case PrescalerOffset:
-                    prescaler = value & 0xFFu;
-                    UpdateTimer();
+                    Resync();
+                    prescaler = value & PrescalerMask;
+                    Schedule();
                     return;
-                case CounterOffset:     // preload only takes effect while stopped (matches RTL)
-                    if(!Enabled)
+                case CounterOffset:
+                    // The RTL ignores the preload when a tick updates the counter in the same
+                    // cycle; with prescaler 0 that is every cycle while enabled.
+                    if(!Enabled || prescaler != 0)
                     {
-                        timer.Value = value & CounterMask;
+                        Resync();
+                        baseValue = value & CounterMax;
+                        Schedule();
                     }
                     return;
                 case ReloadOffset:
-                    reload = value & (uint)CounterMask;
+                    Resync();
+                    reload = value & CounterMax;
+                    Schedule();
                     return;
                 case CompareOffset:
-                    compare = value & (uint)CounterMask;
-                    UpdateTimer();
+                    Resync();
+                    compare = value & CounterMax;
+                    Schedule();
                     return;
                 case HeaderOffset:
                 case VersionOffset:
@@ -124,27 +145,105 @@ namespace Antmicro.Renode.Peripherals.Timers
         public GPIO IRQ { get; }
 
         private bool Enabled => (control & 0x1u) != 0;
-        private int Mode => (int)((control >> 1) & 0x3u); // 0=free-run 1=periodic 2=one-shot
+        private uint Mode => (control >> 1) & 0x3u; // 0=free-run 1=periodic 2=one-shot
+        private uint Bound => (Mode == 0) ? CounterMax : reload;
 
-        private void UpdateTimer()
+        // Counter value after `ticks` ticks starting at `start`.
+        private uint Advance(uint start, ulong ticks)
         {
-            // Period: compare (periodic/one-shot); full range for free-run or an unset compare.
-            timer.Limit = (Mode == 0 || compare == 0) ? CounterMax : compare;
-            timer.Divider = (ulong)(prescaler + 1);
-            timer.Mode = (Mode == 2) ? WorkMode.OneShot : WorkMode.Periodic;
-            timer.Enabled = Enabled;
+            if(start > Bound)
+            {
+                ulong toWrap = (ulong)(CounterMax - start) + 1;
+                if(ticks < toWrap)
+                {
+                    return start + (uint)ticks;
+                }
+                ticks -= toWrap;
+                start = 0;
+            }
+            return (uint)((start + ticks) % ((ulong)Bound + 1));
+        }
+
+        // Ticks until the counter, starting at `start`, leaves `target`; 0 if it never does.
+        private ulong TicksUntilLeaving(uint start, uint target)
+        {
+            if(start > Bound)
+            {
+                if(target >= start)
+                {
+                    return (ulong)(target - start) + 1;
+                }
+                if(target > Bound)
+                {
+                    return 0;
+                }
+                return (ulong)(CounterMax - start) + 1 + target + 1;
+            }
+            if(target > Bound)
+            {
+                return 0;
+            }
+            if(target >= start)
+            {
+                return (ulong)(target - start) + 1;
+            }
+            return (ulong)(Bound - start) + 1 + target + 1;
+        }
+
+        private uint CurrentValue()
+        {
+            return timer.Enabled ? Advance(baseValue, timer.Value) : baseValue;
+        }
+
+        private void Resync()
+        {
+            baseValue = CurrentValue();
+            timer.Enabled = false;
+            timer.Value = 0;
+        }
+
+        private void Schedule()
+        {
+            timer.Enabled = false;
+            timer.Value = 0;
+            if(!Enabled)
+            {
+                return;
+            }
+            ulong next = TicksUntilLeaving(baseValue, Bound);
+            ulong toCompare = TicksUntilLeaving(baseValue, compare);
+            if(next == 0 || (toCompare != 0 && toCompare < next))
+            {
+                next = toCompare;
+            }
+            if(next == 0)
+            {
+                // Counter above reload: count up to the wrap and reschedule from 0.
+                next = (ulong)(CounterMax - baseValue) + 1;
+            }
+            timer.Divider = prescaler + 1;
+            timer.Limit = next;
+            timer.Enabled = true;
         }
 
         private void OnLimitReached()
         {
-            // Free-run -> overflow (bit 0); periodic/one-shot -> compare match (bit 1).
-            pending |= (Mode == 0) ? 0x1u : 0x2u;
-            if(Mode == 2) // one-shot: hardware clears the enable bit on completion
+            uint left = Advance(baseValue, timer.Limit - 1);
+            baseValue = Advance(baseValue, timer.Limit);
+            if(left == Bound)
             {
-                control &= ~0x1u;
-                timer.Enabled = false;
+                pending |= OverflowIrq;
+                if(Mode == 2) // one-shot: hardware clears the control register on completion
+                {
+                    control = 0;
+                }
+            }
+            if(left == compare)
+            {
+                pending |= CompareIrq;
             }
             UpdateIrq();
+            Schedule();
         }
 
         private void UpdateIrq()
@@ -158,10 +257,14 @@ namespace Antmicro.Renode.Peripherals.Timers
         private uint compare;
         private uint pending;
         private uint mask;
+        private uint baseValue;
         private readonly LimitTimer timer;
 
-        private const ulong CounterMask = 0xFFFF; // width = 16
-        private const ulong CounterMax = 0xFFFF;
+        private const uint CounterMax = 0xFFFF; // width = 16
+        private const uint PrescalerMask = 0xFF; // prescalerWidth = 8
+        private const uint OverflowIrq = 0x1u;
+        private const uint CompareIrq = 0x2u;
+        private const uint IrqSources = OverflowIrq | CompareIrq;
         // IpIdentification: id = Timer = 23, length = 8, api = 0.
         private const uint Header = (0u << 24) | (8u << 16) | 23u;
         // info: prescalerWidth=8, width=16, channelCount=1, count=1.

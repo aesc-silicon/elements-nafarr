@@ -19,6 +19,8 @@ int main(void)
 	reset_enable_set(&driver, 0x3);
 	reset_trigger(&driver, 0x1);
 	reset_acknowledge(&driver);
+	reset_status(&driver);
+	reset_wait(&driver, 0x1);
 
 	return 0;
 }

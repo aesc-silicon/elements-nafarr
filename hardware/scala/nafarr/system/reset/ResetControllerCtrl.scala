@@ -20,18 +20,31 @@ object ResetControllerCtrl {
     val enable = base + 0x04
     val trigger = base + 0x08
     val acknowledge = base + 0x0c
+    val status = base + 0x10
   }
 
   case class Parameter(domains: List[ResetParameter]) {
     require(domains.length > 0, "At least one domain is required")
+    require(domains.length <= 32, "At most 32 domains are supported")
     for (domain <- domains)
       require(domain.delay > 0, s"Delay for reset domain ${domain.name} must at least 1 cycle!")
   }
 
-  case class Config(parameter: Parameter) extends Bundle {
+  case class Config(parameter: Parameter) extends Bundle with IMasterSlave {
     val enable = UInt(parameter.domains.length bits)
     val trigger = UInt(parameter.domains.length bits)
     val acknowledge = Bool
+    /* Toggles with every acknowledge */
+    val request = Bool
+    /* Returns request once the requested domains entered reset */
+    val requestDone = Bool
+    /* Domains held in reset */
+    val active = UInt(parameter.domains.length bits)
+
+    override def asMaster(): Unit = {
+      out(enable, trigger, acknowledge, request)
+      in(requestDone, active)
+    }
   }
 
   abstract class ResetControllerBase(parameter: Parameter) extends Component {
@@ -41,7 +54,7 @@ object ResetControllerCtrl {
       val mainClock = in(Bool())
       val resets = out(UInt(parameter.domains.length bits))
       val trigger = in(UInt(parameter.domains.length bits))
-      val config = in(Config(parameter))
+      val config = slave(Config(parameter))
     }
 
     var resetDict = Map[String, (Bool, Int)]()
@@ -74,6 +87,13 @@ object ResetControllerCtrl {
       val configEnable = BufferCC(io.config.enable)
       val trigger = BufferCC(io.trigger)
 
+      /*
+       * Echo the request toggle once the counters restarted; the extra stages
+       * cover the acknowledge synchronizer and the registered reset outputs.
+       */
+      val request = BufferCC(io.config.request, False)
+      io.config.requestDone := Delay(request, 3, init = False)
+
       for (((domain), index) <- parameter.domains.zipWithIndex) {
         val resetDomain = new Area {
           val resetUnbuffered = True
@@ -101,6 +121,7 @@ object ResetControllerCtrl {
     }
 
     io.resets := internalResets & mainResetFanout.asUInt
+    io.config.active := ~io.resets
   }
 
   case class GeneratorResetController(parameter: Parameter) extends ResetControllerBase(parameter) {
@@ -116,6 +137,13 @@ object ResetControllerCtrl {
       val configTrigger = BufferCC(io.config.trigger)
       val configEnable = BufferCC(io.config.enable)
       val trigger = BufferCC(io.trigger)
+
+      /*
+       * Echo the request toggle once the counters restarted; the extra stages
+       * cover the acknowledge synchronizer and the registered reset outputs.
+       */
+      val request = BufferCC(io.config.request, False)
+      io.config.requestDone := Delay(request, 3, init = False)
 
       for (((domain), index) <- parameter.domains.zipWithIndex) {
         val resetDomain = new Area {
@@ -135,5 +163,6 @@ object ResetControllerCtrl {
         }.setName(s"domain_${domain.name}")
       }
     }
+    io.config.active := ~io.resets
   }
 }

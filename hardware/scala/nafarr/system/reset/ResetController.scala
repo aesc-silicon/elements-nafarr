@@ -28,16 +28,39 @@ object ResetController {
   ) extends PeripheralsComponent {
     val io = new Bundle {
       val bus = slave(busType())
-      val config = out(ResetControllerCtrl.Config(p))
+      val config = master(ResetControllerCtrl.Config(p))
     }
     val busCtrl = factory(io.bus)
     val trigger = Reg(io.config.trigger).init(0)
     val acknowledge = False
-    when(acknowledge) {
-      trigger := 0
+
+    /*
+     * A request is pending from the acknowledge until the reset controller
+     * echoes it, so status never reads idle before the domains enter reset.
+     */
+    val request = Reg(Bool()).init(False)
+    val requested = Reg(UInt(p.domains.length bits)).init(0)
+    val requestDone = BufferCC(io.config.requestDone, False)
+    val pending = request =/= requestDone
+    val active = BufferCC(io.config.active, U(0, p.domains.length bits))
+    val status = UInt(p.domains.length bits)
+    when(pending) {
+      status := requested | active
+    } otherwise {
+      status := active
     }
 
-    val idCtrl = IpIdentification(IpIdentification.Ids.Reset, 1, 0, 0)
+    when(acknowledge) {
+      trigger := 0
+      request := !request
+      when(pending) {
+        requested := requested | trigger
+      } otherwise {
+        requested := trigger
+      }
+    }
+
+    val idCtrl = IpIdentification(IpIdentification.Ids.Reset, 1, 1, 0)
     idCtrl.driveFrom(busCtrl)
     val regs = ResetControllerCtrl.Regs(idCtrl.length)
 
@@ -48,9 +71,11 @@ object ResetController {
       .init(U((0 until p.domains.length) -> true))
     busCtrl.readAndWrite(trigger, regs.trigger)
     busCtrl.onWrite(regs.acknowledge)(acknowledge := True)
+    busCtrl.read(status, regs.status)
 
     io.config.trigger := trigger
     io.config.acknowledge := acknowledge
+    io.config.request := request
 
     override def sysconFeatures = Some(List(Feature.Reset))
 

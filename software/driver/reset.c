@@ -35,3 +35,15 @@ void reset_acknowledge(struct reset_driver *driver)
 {
 	driver->regs->acknowledge = 1;
 }
+
+unsigned int reset_status(struct reset_driver *driver)
+{
+	return driver->regs->status;
+}
+
+/* Wait until the domains in mask left reset. Requires IP version 1.1.0. */
+void reset_wait(struct reset_driver *driver, unsigned int mask)
+{
+	while ((driver->regs->status & mask) != 0) {
+	}
+}

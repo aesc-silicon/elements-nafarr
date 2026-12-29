@@ -61,6 +61,13 @@ void timer_set_compare(struct timer_driver *driver, unsigned int t, unsigned int
 	timer_base(driver, t)[4 + ch] = val;
 }
 
+void timer_force_compare(struct timer_driver *driver, unsigned int t, unsigned int ch)
+{
+	volatile unsigned int *base = timer_base(driver, t);
+
+	base[0] = base[0] | TIMER_CTRL_FORCE_COMPARE(ch);
+}
+
 unsigned int timer_irq_pending(struct timer_driver *driver)
 {
 	return driver->regs->irq_pending;

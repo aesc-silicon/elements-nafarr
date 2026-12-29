@@ -21,6 +21,7 @@ Features
 * Three operating modes: free-run, periodic (auto-reload), one-shot
 * Counter preload: software can write the counter register while stopped
 * Compare-match events: each channel fires independently when counter equals its compare register
+* Software can raise the compare event of a channel, e.g. for a compare value the counter has already passed
 * One-shot mode clears the enable bit automatically on completion
 * Combined InterruptCtrl: single ``interrupt`` output with per-source pending and mask registers
 * Supported buses: APB3, TileLink, Wishbone
@@ -146,6 +147,19 @@ Control Register (per timer)
    * - [2:1]
      - ``mode``
      - Operating mode: ``00`` = free-run, ``01`` = periodic, ``10`` = one-shot
+   * - [8 + ch]
+     - ``force_compare[ch]``
+     - Write 1 to raise the compare event of channel ``ch``; always reads 0.
+       Added in version 1.1.0.
+
+A compare match is detected only on the tick where the counter equals the
+compare value. A compare value written after the counter has passed it does not
+match before the counter comes around again. ``force_compare`` sets the pending
+bit of the channel in the cycle of the write, whether the timer is enabled or
+not, so software can raise such an event itself.
+
+A write to the control register always updates ``enable`` and ``mode`` too:
+write their current values together with ``force_compare``.
 
 Interrupt Pending / Mask Layout
 ================================

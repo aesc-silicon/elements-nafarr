@@ -16,15 +16,17 @@
 //   - leaving the bound raises overflow (pending bit 0); one-shot mode clears the control
 //     register.
 //   - leaving the compare value raises compare match (pending bit 1).
+//   - writing control with bit 8 set raises compare match at once; the bit reads 0.
 //   Pending bits latch independent of irqMask; IRQ = |(pending & mask).
 //
 // Register map (offsets from base; regOffset = IpIdentification.length = 8):
 //   0x00 header    (RO)  IpIdentification (api<<24 | length<<16 | id=23) = 0x00080017
-//   0x04 version   (RO)  1.0.0
+//   0x04 version   (RO)  1.1.0
 //   0x08 info      (RO)  prescalerWidth<<24 | width<<16 | channelCount<<8 | count = 0x08100101
 //   0x0C irqPending(W1C) [0]=overflow [1]=compare-match; write-1-to-clear
 //   0x10 irqMask   (RW)  output-IRQ enable per source
 //   0x14 control   (RW)  [0]=enable [2:1]=mode (00=free-run 01=periodic 10=one-shot)
+//                        [8]=force compare (write-1 strobe)
 //   0x18 prescaler (RW)  clock divider (tick every prescaler+1)
 //   0x1C counter   (RW)  read live value; write preloads unless a tick updates the counter
 //   0x20 reload    (RW)  upper bound in periodic/one-shot mode
@@ -73,7 +75,7 @@ namespace Antmicro.Renode.Peripherals.Timers
             switch(offset)
             {
                 case HeaderOffset:     return Header;
-                case VersionOffset:    return 0x01000000; // 1.0.0
+                case VersionOffset:    return 0x01010000; // 1.1.0
                 case InfoOffset:       return Info;
                 case IrqPendingOffset: return pending;
                 case IrqMaskOffset:    return mask;
@@ -103,6 +105,11 @@ namespace Antmicro.Renode.Peripherals.Timers
                 case ControlOffset:
                     Resync();
                     control = value & 0x7u;
+                    if((value & ForceCompare) != 0)
+                    {
+                        pending |= CompareIrq;
+                        UpdateIrq();
+                    }
                     Schedule();
                     return;
                 case PrescalerOffset:
@@ -265,6 +272,7 @@ namespace Antmicro.Renode.Peripherals.Timers
         private const uint OverflowIrq = 0x1u;
         private const uint CompareIrq = 0x2u;
         private const uint IrqSources = OverflowIrq | CompareIrq;
+        private const uint ForceCompare = 0x100u; // control bit 8 + channel
         // IpIdentification: id = Timer = 23, length = 8, api = 0.
         private const uint Header = (0u << 24) | (8u << 16) | 23u;
         // info: prescalerWidth=8, width=16, channelCount=1, count=1.

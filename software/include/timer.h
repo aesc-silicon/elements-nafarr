@@ -26,6 +26,8 @@ struct timer_regs {
 #define TIMER_CTRL_MODE_FREE_RUN     (0U << 1)
 #define TIMER_CTRL_MODE_PERIODIC     (1U << 1)
 #define TIMER_CTRL_MODE_ONE_SHOT     (2U << 1)
+/* write-1 strobe, reads 0; IP version 1.1.0 and newer */
+#define TIMER_CTRL_FORCE_COMPARE(ch) (1U << (8 + (ch)))
 
 /* interrupt bit for timer t with channel_count channels per timer */
 #define TIMER_IRQ_OVERFLOW(t, cc)    (1U << ((t) * (1 + (cc))))
@@ -53,6 +55,8 @@ unsigned int timer_get_counter(struct timer_driver *driver, unsigned int t);
 void         timer_set_counter(struct timer_driver *driver, unsigned int t, unsigned int val);
 void         timer_set_compare(struct timer_driver *driver, unsigned int t, unsigned int ch,
                                unsigned int val);
+/* Raise the compare event of channel ch; enable and mode are kept. IP version 1.1.0 and newer. */
+void         timer_force_compare(struct timer_driver *driver, unsigned int t, unsigned int ch);
 
 /* Interrupt helpers */
 unsigned int timer_irq_pending(struct timer_driver *driver);

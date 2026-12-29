@@ -156,7 +156,7 @@ object TimerCtrl {
       ctrl: TimerCtrl,
       p: Parameter
   ) extends Area {
-    val idCtrl = IpIdentification(IpIdentification.Ids.Timer, 1, 0, 0)
+    val idCtrl = IpIdentification(IpIdentification.Ids.Timer, 1, 1, 0)
     idCtrl.driveFrom(busCtrl)
     val regs = Regs(idCtrl.length, p)
 
@@ -179,6 +179,7 @@ object TimerCtrl {
     val maskReg = Reg(Bits(p.irqSources bits)) init (0)
     busCtrl.readAndWrite(maskReg, regs.irqMask.toInt)
     val irqEvents = Vec(Bool(), p.irqSources)
+    val forceCompareOffset = 8
 
     // Prescaler registers (only when prescalerWidth > 0).
     if (p.prescalerWidth > 0) {
@@ -196,14 +197,21 @@ object TimerCtrl {
     for (t <- 0 until p.count) {
       new Area {
         // Control register: hardware clears enable on one-shot completion.
-        val controlFlow = busCtrl.createAndDriveFlow(Bits(3 bits), regs.control(t))
+        // [0]=enable [2:1]=mode [8+ch]=force compare (write-1 strobe, reads 0).
+        val controlWidth = forceCompareOffset + p.channelCount
+        val controlFlow = busCtrl.createAndDriveFlow(Bits(controlWidth bits), regs.control(t))
         val controlReg = Reg(Bits(3 bits)) init (0)
         when(ctrl.io.status(t).enableClear) {
           controlReg := B"000"
         } elsewhen (controlFlow.valid) {
-          controlReg := controlFlow.payload
+          controlReg := controlFlow.payload(2 downto 0)
         }
         busCtrl.read(controlReg, regs.control(t))
+        val forceCompare = Bits(p.channelCount bits)
+        forceCompare := 0
+        when(controlFlow.valid) {
+          forceCompare := controlFlow.payload(forceCompareOffset, p.channelCount bits)
+        }
         ctrl.io.config(t).enable := controlReg(0)
         ctrl.io.config(t).mode := controlReg(2 downto 1)
 
@@ -226,11 +234,12 @@ object TimerCtrl {
         ctrl.io.counterIn(t) := counterFlow.payload
         busCtrl.read(ctrl.io.status(t).counter, regs.counter(t))
 
-        // Interrupt sources: overflow at irqBase, compare[ch] at irqBase+1+ch.
+        // Interrupt sources: overflow at irqBase, compare[ch] at irqBase+1+ch. A forced
+        // compare sets the pending bit without a match.
         val irqBase = t * (1 + p.channelCount)
         irqEvents(irqBase) := ctrl.io.status(t).overflow
         for (ch <- 0 until p.channelCount) {
-          irqEvents(irqBase + 1 + ch) := ctrl.io.status(t).compareMatch(ch)
+          irqEvents(irqBase + 1 + ch) := ctrl.io.status(t).compareMatch(ch) || forceCompare(ch)
         }
       }.setName(s"timer_$t")
     }

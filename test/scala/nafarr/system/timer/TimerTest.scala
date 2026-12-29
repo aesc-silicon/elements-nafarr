@@ -66,7 +66,7 @@ class TimerTest extends AnyFunSuite {
       .doSim("IpIdentification") { dut =>
         val (driver, _) = init(dut)
         IpIdentificationTest.V0.checkApi(driver, IpIdentification.Ids.Timer)
-        IpIdentificationTest.V0.checkVersion(driver, 1, 0, 0)
+        IpIdentificationTest.V0.checkVersion(driver, 1, 1, 0)
       }
   }
 
@@ -205,6 +205,74 @@ class TimerTest extends AnyFunSuite {
       }
   }
 
+  test("Force compare: raises pending of the selected channel") {
+    SimConfig.withWave
+      .compile(Apb3Timer(simParam))
+      .doSim("ForceCompare") { dut =>
+        val (driver, regs) = init(dut)
+        dut.clockDomain.waitSampling(2)
+
+        driver.write(regs.control(0), 0x200) // force compare1, timer stopped
+        SimTest.readField(driver, regs.irqPending, 2, 0, 0x4, "only compare1 pending")
+        SimTest.readField(driver, regs.control(0), 15, 0, 0, "force bit reads 0, timer stopped")
+        assert(driver.read(regs.counter(0)) == 0, "counter must not start")
+
+        driver.write(regs.irqPending, 0x4)
+        dut.clockDomain.waitSampling(4)
+        SimTest.readField(driver, regs.irqPending, 2, 0, 0, "strobe does not fire again")
+
+        driver.write(regs.control(0), 0x300) // both channels
+        SimTest.readField(driver, regs.irqPending, 2, 0, 0x6, "compare0 and compare1 pending")
+      }
+  }
+
+  test("Force compare: keeps enable and mode as written") {
+    SimConfig.withWave
+      .compile(Apb3Timer(simParam))
+      .doSim("ForceCompareRunning") { dut =>
+        val (driver, regs) = init(dut)
+        dut.clockDomain.waitSampling(2)
+
+        // compare values stay at their reset value 0xFF, out of reach of reload=0x7f
+        driver.write(regs.prescaler(0), 15)
+        driver.write(regs.reload(0), 0x7f)
+        driver.write(regs.control(0), 0x3) // periodic
+        dut.clockDomain.waitSampling(20)
+        SimTest.readField(driver, regs.irqPending, 2, 1, 0, "no compare match on its own")
+
+        driver.write(regs.control(0), 0x103) // force compare0, still periodic
+        SimTest.readField(driver, regs.irqPending, 2, 1, 0x1, "compare0 pending")
+        SimTest.readField(driver, regs.control(0), 15, 0, 0x3, "enable and mode kept")
+
+        val cnt1 = driver.read(regs.counter(0))
+        dut.clockDomain.waitSampling(40)
+        val cnt2 = driver.read(regs.counter(0))
+        assert(cnt2 > cnt1, s"counter should keep running: $cnt1 vs $cnt2")
+      }
+  }
+
+  test("Force compare: drives the interrupt output") {
+    SimConfig.withWave
+      .compile(Apb3Timer(simParam))
+      .doSim("ForceCompareInterrupt") { dut =>
+        val (driver, regs) = init(dut)
+        dut.clockDomain.waitSampling(2)
+
+        driver.write(regs.irqMask, 0x2) // compare0 only
+        driver.write(regs.control(0), 0x200) // force compare1: masked
+        dut.clockDomain.waitSampling(2)
+        assert(!dut.io.interrupt.toBoolean, "interrupt should be low, compare1 not in mask")
+
+        driver.write(regs.control(0), 0x100) // force compare0
+        dut.clockDomain.waitSampling(2)
+        assert(dut.io.interrupt.toBoolean, "interrupt should be high after forced compare0")
+
+        driver.write(regs.irqPending, 0x2)
+        dut.clockDomain.waitSampling(2)
+        assert(!dut.io.interrupt.toBoolean, "interrupt should be low after the clear")
+      }
+  }
+
   test("Prescaler: controls tick rate") {
     SimConfig.withWave
       .compile(Apb3Timer(simParam))
@@ -287,6 +355,12 @@ class TimerTest extends AnyFunSuite {
         SimTest.readField(driver, regs.irqPending, 0, 0, 1, "timer0 overflow pending")
         SimTest.readField(driver, regs.irqPending, 2, 2, 1, "timer1 overflow pending")
         SimTest.readField(driver, regs.control(1), 0, 0, 0, "timer1 enable cleared after one-shot")
+
+        // A forced compare only reaches the timer it is written to.
+        driver.write(regs.irqPending, 0xf)
+        driver.write(regs.control(1), 0x100)
+        SimTest.readField(driver, regs.irqPending, 3, 3, 1, "timer1 compare0 pending")
+        SimTest.readField(driver, regs.irqPending, 1, 1, 0, "timer0 compare0 not pending")
       }
   }
 }

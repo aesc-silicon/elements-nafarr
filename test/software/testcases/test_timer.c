@@ -23,6 +23,7 @@ int main(void)
 	timer_set_counter(&driver, 0, 0);
 	timer_get_counter(&driver, 0);
 	timer_set_compare(&driver, 0, 0, 5000);
+	timer_force_compare(&driver, 0, 0);
 
 	timer_irq_enable(&driver, TIMER_IRQ_OVERFLOW(0, 1));
 	timer_irq_pending(&driver);
